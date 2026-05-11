@@ -1,7 +1,3 @@
-
-Index · HTML
-Copiar
-
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -35,7 +31,7 @@ Copiar
   </style>
 </head>
 <body>
-  <div id="title">tapa_cafetera_v2.stl</div>
+  <div id="title">tapa_cafetera_v3.stl</div>
   <div id="info">click + arrastrar = rotar &nbsp;|&nbsp; scroll = zoom</div>
   <div id="controls">
     <button id="btnSolid" class="active" onclick="setView('solid')">solido</button>
@@ -54,90 +50,150 @@ Copiar
   <script type="module">
     import * as THREE from 'three';
  
-    const a = 49.5, b = 44.5;
-    const FLAT_SIDE = 96.5;
+    // --- Kidney shape parameters ---
+    const aE = 49.5, bE = 44.5; // ellipse semi-axes
+    const notchR = 55, notchCY = -62; // notch circle
     const WALL = 2, GAP = 1;
-    const zLipBot = 0, zLipTop = 8, zTop = 10.5;
-    const N_ARC = 60, N_FLAT = 10;
+    const zLipBot = 0, zLipTop = 7, zTop = 9.5;
+    const N_PTS = 120;
  
-    const ratio = FLAT_SIDE / (2 * a);
-    const flatY = ratio >= 1 ? 0 : b * Math.sqrt(1 - ratio * ratio);
+    // Find ellipse-circle intersections
+    function findIntersections(a, b, nr, ncy) {
+      const crosses = [];
+      const ns = 10000;
+      for (let i = 0; i < ns; i++) {
+        const t0 = 2*Math.PI*i/ns, t1 = 2*Math.PI*(i+1)/ns;
+        const d0 = Math.sqrt((a*Math.cos(t0))**2 + (b*Math.sin(t0)-ncy)**2) - nr;
+        const d1 = Math.sqrt((a*Math.cos(t1))**2 + (b*Math.sin(t1)-ncy)**2) - nr;
+        if (d0*d1 < 0) {
+          const f = -d0/(d1-d0);
+          crosses.push(t0 + f*(t1-t0));
+        }
+      }
+      return crosses;
+    }
  
-    function makeDContour(ar, br, fy, nArc, nFlat) {
+    function makeKidneyContour(a, b, nr, ncy, nPts) {
+      const ints = findIntersections(a, b, nr, ncy);
+      if (ints.length < 2) {
+        // fallback ellipse
+        const pts = [];
+        for (let i = 0; i < nPts; i++) {
+          const t = 2*Math.PI*i/nPts;
+          pts.push([a*Math.cos(t), b*Math.sin(t)]);
+        }
+        return pts;
+      }
+ 
+      let t1 = ints[0], t2 = ints[1];
+      if (t1 > t2) [t1, t2] = [t2, t1];
+ 
+      // Which arc is inside the notch circle?
+      const tMid = (t1+t2)/2;
+      const dMid = Math.sqrt((a*Math.cos(tMid))**2 + (b*Math.sin(tMid)-ncy)**2);
+      let arcStart, arcEnd;
+      if (dMid < nr) {
+        arcStart = t1; arcEnd = t2;
+      } else {
+        arcStart = t2; arcEnd = t1 + 2*Math.PI;
+      }
+ 
       const pts = [];
-      const tc = Math.asin(fy / br);
-      const tStart = -tc, tEnd = Math.PI + tc;
-      for (let i = 0; i < nArc; i++) {
-        const t = tStart + (tEnd - tStart) * i / nArc;
-        pts.push([ar * Math.cos(t), br * Math.sin(t)]);
+ 
+      // Part 1: ellipse arc (outside notch)
+      const nEll = Math.round(nPts * 0.7);
+      const eStart = arcEnd, eEnd = arcStart + 2*Math.PI;
+      for (let i = 0; i < nEll; i++) {
+        const t = eStart + (eEnd - eStart)*i/nEll;
+        pts.push([a*Math.cos(t), b*Math.sin(t)]);
       }
-      const xLeft = ar * Math.cos(Math.PI + tc);
-      const xRight = ar * Math.cos(-tc);
-      for (let i = 0; i < nFlat; i++) {
-        const f = i / nFlat;
-        pts.push([xLeft + (xRight - xLeft) * f, -fy]);
+ 
+      // Part 2: notch arc (circle)
+      const x1 = a*Math.cos(arcStart), y1 = b*Math.sin(arcStart);
+      const x2 = a*Math.cos(arcEnd), y2 = b*Math.sin(arcEnd);
+      let a1 = Math.atan2(y1-ncy, x1);
+      let a2 = Math.atan2(y2-ncy, x2);
+      if (a2 < a1) a2 += 2*Math.PI;
+      // Check direction
+      const aMid = (a1+a2)/2;
+      const yTest = ncy + nr*Math.sin(aMid);
+      if (yTest < ncy) { a2 -= 2*Math.PI; }
+ 
+      const nNotch = nPts - nEll;
+      for (let i = 0; i < nNotch; i++) {
+        const ang = a1 + (a2-a1)*i/nNotch;
+        pts.push([nr*Math.cos(ang), ncy + nr*Math.sin(ang)]);
       }
+ 
       return pts;
     }
  
-    function toRing(contour, z) {
-      return contour.map(p => new THREE.Vector3(p[0], z, p[1]));
+    function offsetContour(contour, offset) {
+      const n = contour.length;
+      let cx = 0, cy = 0;
+      for (const p of contour) { cx += p[0]; cy += p[1]; }
+      cx /= n; cy /= n;
+      return contour.map(p => {
+        const dx = p[0]-cx, dy = p[1]-cy;
+        const d = Math.sqrt(dx*dx+dy*dy);
+        if (d < 0.01) return [...p];
+        const s = Math.max(0,(d-offset))/d;
+        return [cx+dx*s, cy+dy*s];
+      });
     }
  
+    function toRing(c, z) { return c.map(p => new THREE.Vector3(p[0], z, p[1])); }
+ 
+    // Build mesh
     const pos = [], idx = [];
     let vo = 0;
  
     function surf(rA, rB, inv) {
       const n = rA.length;
-      for (const p of rA) pos.push(p.x, p.y, p.z);
-      for (const p of rB) pos.push(p.x, p.y, p.z);
+      for (const p of rA) pos.push(p.x,p.y,p.z);
+      for (const p of rB) pos.push(p.x,p.y,p.z);
       for (let i = 0; i < n; i++) {
-        const j = (i+1) % n;
-        const aa = vo+i, bb = vo+j, cc = vo+n+j, dd = vo+n+i;
-        if (inv) { idx.push(aa,cc,bb, aa,dd,cc); }
-        else { idx.push(aa,bb,cc, aa,cc,dd); }
+        const j=(i+1)%n;
+        if (inv) { idx.push(vo+i,vo+n+j,vo+j, vo+i,vo+n+i,vo+n+j); }
+        else { idx.push(vo+i,vo+j,vo+n+j, vo+i,vo+n+j,vo+n+i); }
       }
-      vo += n * 2;
+      vo += n*2;
     }
  
-    function capFn(cx, cy, cz, ring, flip) {
+    function capFn(cx,cy,cz,ring,flip) {
       const n = ring.length;
-      pos.push(cx, cy, cz);
-      const ci = vo; vo++;
-      for (const p of ring) pos.push(p.x, p.y, p.z);
-      for (let i = 0; i < n; i++) {
-        const j = (i+1) % n;
-        if (flip) idx.push(ci, vo+j, vo+i);
-        else idx.push(ci, vo+i, vo+j);
+      pos.push(cx,cy,cz); const ci=vo; vo++;
+      for (const p of ring) pos.push(p.x,p.y,p.z);
+      for (let i=0;i<n;i++) {
+        const j=(i+1)%n;
+        if (flip) idx.push(ci,vo+j,vo+i);
+        else idx.push(ci,vo+i,vo+j);
       }
       vo += n;
     }
  
-    function fanRing(outer, inner, flip) {
+    function fanRing(outer,inner,flip) {
       const n = outer.length;
-      for (const p of outer) pos.push(p.x, p.y, p.z);
-      for (const p of inner) pos.push(p.x, p.y, p.z);
-      for (let i = 0; i < n; i++) {
-        const j = (i+1) % n;
-        const oa = vo+i, ob = vo+j, ia = vo+n+i, ib = vo+n+j;
-        if (flip) { idx.push(oa,ia,ib, oa,ib,ob); }
-        else { idx.push(oa,ob,ib, oa,ib,ia); }
+      for (const p of outer) pos.push(p.x,p.y,p.z);
+      for (const p of inner) pos.push(p.x,p.y,p.z);
+      for (let i=0;i<n;i++) {
+        const j=(i+1)%n;
+        if (flip) { idx.push(vo+i,vo+n+i,vo+n+j, vo+i,vo+n+j,vo+j); }
+        else { idx.push(vo+i,vo+j,vo+n+j, vo+i,vo+n+j,vo+n+i); }
       }
-      vo += n * 2;
+      vo += n*2;
     }
  
-    const cOuter = makeDContour(a, b, flatY, N_ARC, N_FLAT);
-    const aL = a - WALL - GAP, bL = b - WALL - GAP;
-    const fL = Math.max(0, flatY - GAP);
-    const cLip = makeDContour(aL, bL, fL, N_ARC, N_FLAT);
+    const cOuter = makeKidneyContour(aE, bE, notchR, notchCY, N_PTS);
+    const cLip = offsetContour(cOuter, WALL+GAP);
  
     const oTop = toRing(cOuter, zTop);
     const oMid = toRing(cOuter, zLipTop);
     const lTop = toRing(cLip, zLipTop);
     const lBot = toRing(cLip, zLipBot);
  
-    const avgX = arr => arr.reduce((s,p) => s+p[0], 0) / arr.length;
-    const avgY = arr => arr.reduce((s,p) => s+p[1], 0) / arr.length;
+    const avgX = c => c.reduce((s,p)=>s+p[0],0)/c.length;
+    const avgY = c => c.reduce((s,p)=>s+p[1],0)/c.length;
  
     capFn(avgX(cOuter), zTop, avgY(cOuter), oTop, false);
     surf(oTop, oMid, false);
@@ -145,21 +201,23 @@ Copiar
     surf(lTop, lBot, false);
     capFn(avgX(cLip), zLipBot, avgY(cLip), lBot, true);
  
-    const NK = 36;
-    const kB = [], kT = [];
-    for (let i = 0; i < NK; i++) {
-      const t = 2 * Math.PI * i / NK;
-      kB.push(new THREE.Vector3(14*Math.cos(t), zTop, 10*Math.sin(t)));
-      kT.push(new THREE.Vector3(11*Math.cos(t), zTop+4.5, 7.5*Math.sin(t)));
+    // Knob
+    const NK=36;
+    const kB=[],kT=[];
+    for (let i=0;i<NK;i++) {
+      const t=2*Math.PI*i/NK;
+      kB.push(new THREE.Vector3(12*Math.cos(t),zTop,9*Math.sin(t)));
+      kT.push(new THREE.Vector3(9*Math.cos(t),zTop+4,6.5*Math.sin(t)));
     }
-    surf(kB, kT, false);
-    capFn(0, zTop+4.5, 0, kT, false);
+    surf(kB,kT,false);
+    capFn(0,zTop+4,0,kT,false);
  
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
  
+    // Scene
     const scene = new THREE.Scene();
     const cam = new THREE.PerspectiveCamera(40, innerWidth/innerHeight, 1, 500);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -169,16 +227,16 @@ Copiar
     document.body.appendChild(renderer.domElement);
  
     scene.add(new THREE.AmbientLight(0xffffff, 0.45));
-    const dl = new THREE.DirectionalLight(0xffffff, 0.7);
-    dl.position.set(40, 60, 50); scene.add(dl);
-    const dl2 = new THREE.DirectionalLight(0x6688aa, 0.35);
-    dl2.position.set(-30, 20, -40); scene.add(dl2);
+    const dl=new THREE.DirectionalLight(0xffffff,0.7);
+    dl.position.set(40,60,50); scene.add(dl);
+    const dl2=new THREE.DirectionalLight(0x6688aa,0.35);
+    dl2.position.set(-30,20,-40); scene.add(dl2);
  
     const matSolid = new THREE.MeshStandardMaterial({
-      color: 0x222222, metalness: 0.15, roughness: 0.35, side: THREE.DoubleSide
+      color:0x222222, metalness:0.15, roughness:0.35, side:THREE.DoubleSide
     });
     const matWire = new THREE.MeshBasicMaterial({
-      color: 0x4a90d9, wireframe: true, side: THREE.DoubleSide
+      color:0x4a90d9, wireframe:true, side:THREE.DoubleSide
     });
  
     const meshSolid = new THREE.Mesh(geo, matSolid);
@@ -192,73 +250,60 @@ Copiar
     group.position.sub(ctr);
     scene.add(group);
  
-    const grid = new THREE.GridHelper(160, 16, 0x2a2a30, 0x232328);
-    grid.position.y = -ctr.y - 1; scene.add(grid);
+    const grid = new THREE.GridHelper(160,16,0x2a2a30,0x232328);
+    grid.position.y = -ctr.y-1; scene.add(grid);
  
     window.setView = function(mode) {
-      document.querySelectorAll('#controls button').forEach(b => b.classList.remove('active'));
-      if (mode === 'solid') {
-        meshSolid.visible = true; meshWire.visible = false;
-        document.getElementById('btnSolid').classList.add('active');
-      } else if (mode === 'wire') {
-        meshSolid.visible = false; meshWire.visible = true;
-        document.getElementById('btnWire').classList.add('active');
-      } else {
-        meshSolid.visible = true; meshWire.visible = true;
-        document.getElementById('btnBoth').classList.add('active');
-      }
+      document.querySelectorAll('#controls button').forEach(b=>b.classList.remove('active'));
+      if (mode==='solid') { meshSolid.visible=true; meshWire.visible=false; document.getElementById('btnSolid').classList.add('active'); }
+      else if (mode==='wire') { meshSolid.visible=false; meshWire.visible=true; document.getElementById('btnWire').classList.add('active'); }
+      else { meshSolid.visible=true; meshWire.visible=true; document.getElementById('btnBoth').classList.add('active'); }
     };
  
-    let dragging = false, prevX = 0, prevY = 0;
-    let rotX = -0.35, rotY = 0.5, dist = 130;
+    let dragging=false, prevX=0, prevY=0;
+    let rotX=-0.5, rotY=0.3, dist=120;
  
-    renderer.domElement.addEventListener('pointerdown', e => {
-      dragging = true; prevX = e.clientX; prevY = e.clientY;
+    renderer.domElement.addEventListener('pointerdown',e=>{ dragging=true; prevX=e.clientX; prevY=e.clientY; });
+    window.addEventListener('pointermove',e=>{
+      if(!dragging) return;
+      rotY+=(e.clientX-prevX)*0.008; rotX+=(e.clientY-prevY)*0.008;
+      rotX=Math.max(-1.4,Math.min(1.4,rotX));
+      prevX=e.clientX; prevY=e.clientY;
     });
-    window.addEventListener('pointermove', e => {
-      if (!dragging) return;
-      rotY += (e.clientX - prevX) * 0.008;
-      rotX += (e.clientY - prevY) * 0.008;
-      rotX = Math.max(-1.4, Math.min(1.4, rotX));
-      prevX = e.clientX; prevY = e.clientY;
-    });
-    window.addEventListener('pointerup', () => dragging = false);
-    renderer.domElement.addEventListener('wheel', e => {
-      e.preventDefault();
-      dist = Math.max(40, Math.min(300, dist + e.deltaY * 0.15));
-    }, { passive: false });
+    window.addEventListener('pointerup',()=>dragging=false);
+    renderer.domElement.addEventListener('wheel',e=>{
+      e.preventDefault(); dist=Math.max(40,Math.min(300,dist+e.deltaY*0.15));
+    },{passive:false});
  
-    let lastTD = 0;
-    renderer.domElement.addEventListener('touchstart', e => {
-      if (e.touches.length === 2) {
-        const dx = e.touches[0].clientX - e.touches[1].clientX;
-        const dy = e.touches[0].clientY - e.touches[1].clientY;
-        lastTD = Math.sqrt(dx*dx + dy*dy);
+    let lastTD=0;
+    renderer.domElement.addEventListener('touchstart',e=>{
+      if(e.touches.length===2){
+        const dx=e.touches[0].clientX-e.touches[1].clientX;
+        const dy=e.touches[0].clientY-e.touches[1].clientY;
+        lastTD=Math.sqrt(dx*dx+dy*dy);
       }
-    }, { passive: true });
-    renderer.domElement.addEventListener('touchmove', e => {
-      if (e.touches.length === 2) {
-        const dx = e.touches[0].clientX - e.touches[1].clientX;
-        const dy = e.touches[0].clientY - e.touches[1].clientY;
-        const d = Math.sqrt(dx*dx + dy*dy);
-        dist = Math.max(40, Math.min(300, dist - (d - lastTD) * 0.3));
-        lastTD = d;
+    },{passive:true});
+    renderer.domElement.addEventListener('touchmove',e=>{
+      if(e.touches.length===2){
+        const dx=e.touches[0].clientX-e.touches[1].clientX;
+        const dy=e.touches[0].clientY-e.touches[1].clientY;
+        const d=Math.sqrt(dx*dx+dy*dy);
+        dist=Math.max(40,Math.min(300,dist-(d-lastTD)*0.3)); lastTD=d;
       }
-    }, { passive: true });
+    },{passive:true});
  
-    window.addEventListener('resize', () => {
-      cam.aspect = innerWidth / innerHeight;
+    window.addEventListener('resize',()=>{
+      cam.aspect=innerWidth/innerHeight;
       cam.updateProjectionMatrix();
-      renderer.setSize(innerWidth, innerHeight);
+      renderer.setSize(innerWidth,innerHeight);
     });
  
-    function loop() {
+    function loop(){
       requestAnimationFrame(loop);
-      group.rotation.x = rotX;
-      group.rotation.y = rotY;
-      cam.position.set(0, dist * 0.3, dist);
-      cam.lookAt(0, 0, 0);
-      renderer.render(scene, cam);
+      group.rotation.x=rotX; group.rotation.y=rotY;
+      cam.position.set(0,dist*0.3,dist);
+      cam.lookAt(0,0,0);
+      renderer.render(scene,cam);
     }
     loop();
   </script>
